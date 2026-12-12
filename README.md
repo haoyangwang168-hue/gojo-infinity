@@ -1,6 +1,6 @@
 # 五条悟 · 无下限
 
-[打开网页](https://haoyangwang168-hue.github.io/gojo-infinity/) · [从领域展开开始](https://haoyangwang168-hue.github.io/gojo-infinity/#void) · [进入墨境](https://haoyangwang168-hue.github.io/gojo-infinity/#ink)
+[打开网页](https://haoyangwang168-hue.github.io/gojo-infinity/) · [从领域展开开始](https://haoyangwang168-hue.github.io/gojo-infinity/#void) · [穿过领域](https://haoyangwang168-hue.github.io/gojo-infinity/#ink)
 
 非官方同人介绍。点击右下角「听台词」或右上角声波键开启声音，三角键控制自动漫游。滚轮或手指上下滑动可以前进、回看。支持关闭声音和系统减少动态效果。
 
@@ -15,4 +15,4 @@
 - [虚式「茈」](https://www.myinstants.com/en/instant/hollow-purple-6717/)
 - [领域展开与无量空处](https://www.myinstants.com/en/instant/gojo-domain-expansion-60533/)
 
-开场与人物志是同人插画。三维建筑在 Blender 中制作，浏览器用 WebGL 绘制倒影、术式、墨滴和星空。演示文案及交互为本页创作。
+开场与人物志是同人插画。三维建筑在 Blender 中制作，浏览器用 WebGL 绘制倒影、术式、黑白粒子和星空。演示文案及交互为本页创作。
