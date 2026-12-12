@@ -554,33 +554,43 @@ function envelope(x,a,b,c,d) {
   return ease(a,b,x) * (1 - ease(c,d,x));
 }
 
-// Each rest is a stable, readable shot. The camera itself never snaps to a stop.
+// Manual destinations also serve as composition marks on one continuous camera path.
 const framesAt = [1.20, 1.32, 1.44, 1.56];
 const journeyEnd = 1.70;
 const stops = [0, .148, .24, .332, .431, .518, .611, .697, .823, 1, 1.09, ...framesAt, journeyEnd];
 const beats = ['高专的夏天','五条老师','六眼','术式顺转','术式反转','术式合成','虚式「茈」','领域展开','无量空处',
   '继续深入','同窗','倒悬','夏末','零点二秒','星海尽头','重回领域'];
 
-/** Cumulative extra flight time, in ms. Resuming mid-flight only spends the remainder.
- * @param {number} p */
-function crossingDelay(p) {
-  return 500*(ease(.823,1,p)+ease(1,framesAt[0],p));
+// Seconds and distance/second at each mark. Preserve the long star and ink passages.
+const tourSeconds = [0,2.06,3.82,5.38,7.23,11.26,13.98,16.83,20.43,25.06,29.18,32.90,37.62,42.35,47.08,52.03];
+const tourRates = [0,.031,.034,.029,.014,.015,.022,.017,.016,.013,.024,.010,.012,.010,.011,0];
+
+/** Integrate a positive velocity with a gentle push between marks. Both velocity
+ * and acceleration match across boundaries, even when adjacent shots differ in length.
+ * @param {number} seconds @param {number[]} marks @param {number[]} times @param {number[]} rates */
+function glide(seconds,marks,times,rates) {
+  if (seconds<=0) { return marks[0]; }
+  const i=times.findIndex(time=>time>seconds);
+  if (i<0) { return marks[marks.length-1]; }
+  const span=times[i]-times[i-1], u=(seconds-times[i-1])/span;
+  const a=rates[i-1]*span, b=rates[i]*span;
+  const push=marks[i]-marks[i-1]-(a+b)*.5;
+  return marks[i-1]+u*a+u*u*u*((b-a)*(1-u*.5)+push*(10+u*(6*u-15)));
 }
 
-/** Pace the four opening camera moves independently of the readable manual stops.
- * @param {number} from @param {number} to */
-function tourFlight(from,to) {
-  if (to>stops[4]) { return 1120+Math.abs(to-from)*10500+Math.abs(crossingDelay(to)-crossingDelay(from)); }
-  if (to===stops[1]) { return 1460; }
-  return to===stops[4]?1040:850;
-}
+/** @param {number} seconds */
+function tourPosition(seconds) { return glide(seconds,stops,tourSeconds,tourRates); }
 
-/** Milliseconds at rest. Manual navigation has no time limit. @param {number} to */
-function tourRest(to) {
-  if (to<stops[4]) { return 1010; }
-  if (framesAt.includes(to)) { return 2350; }
-  if (to===journeyEnd) { return 0; }
-  return to===1?1850:1150;
+/** Seek by position only when playback starts. Resume with the same speed and framing.
+ * @param {number} distance */
+function tourTime(distance) {
+  let start=0,end=tourSeconds[tourSeconds.length-1];
+  if (distance<=0 || distance>=journeyEnd) { return distance<=0?start:end; }
+  for (let i=0;i<32;i++) {
+    const mid=(start+end)*.5;
+    if (tourPosition(mid)<distance) { start=mid; } else { end=mid; }
+  }
+  return (start+end)*.5;
 }
 
 /** Keep the old camera calibration through the Void. The ink chapter continues beyond it.
@@ -2633,7 +2643,7 @@ function soundtrack(notify,warn) {
   let shown=-1, zoomed=0;
   let clock=0, last=0, frame=0, p=-1, span=1, chapter=-1, page=-1;
   let aim=0,tilt=0,mx=0,my=0,manual=false,fused=false,mergeLevel=0,speed=0,burst=10;
-  let travel=-1, playing=false, resumeAt=0, generation=0, lastCue=-1;
+  let travel=-1, playing=false, resumeAt=0, playhead=-1, generation=0, lastCue=-1;
   let ignition=0, replay=false, lastDraw=-1, fresh=!motion.matches;
   /** @type {ReturnType<typeof coverFrame>} */
   let plate;
@@ -2745,6 +2755,7 @@ function soundtrack(notify,warn) {
   /** @param {boolean} enabled */
   function autoplay(enabled) {
     playing=enabled;
+    playhead=-1;
     tour.setAttribute('aria-pressed',String(enabled));
     tour.title=enabled?'暂停漫游':'自动漫游';
     request();
@@ -2753,19 +2764,18 @@ function soundtrack(notify,warn) {
     flight=null;
     if (playing) { autoplay(false); }
   }
-  /** @param {number} to @param {boolean} [auto] */
-  function go(to,auto=false) {
-    if (!auto) { cancel(); }
+  /** @param {number} to */
+  function go(to) {
+    cancel();
     const from=distanceAlong(scrollY/span);
-    const normal=auto ? tourFlight(from,to) : 480+Math.abs(to-from)*(to===1?6400:3000);
+    const normal=480+Math.abs(to-from)*(to===1?6400:3000);
     if (from<.025 && to>from && !motion.matches && !fresh) { ignition=.34; }
     // Leave the spoken technique enough room before the two domain cues.
-    const voiced=to===1 && !auto && mixAudio.enabled && from<.78;
+    const voiced=to===1 && mixAudio.enabled && from<.78;
     const duration=voiced?Math.max(normal,from>=.66?5450:4450):normal;
-    if (to<from-.05 || (!auto && to>=1.147)) { mixAudio.stopLine(); }
+    if (to<from-.05 || to>=1.147) { mixAudio.stopLine(); }
     if (motion.matches) {
       scrollTo(0,to*span);
-      resumeAt=performance.now()+2400;
     } else {
       flight={from,to,start:performance.now(),duration};
     }
@@ -2951,31 +2961,43 @@ function soundtrack(notify,warn) {
       ball.inert=mix>=.45 && !drag;
     });
   }
-  /** @param {number} now */
-  function navigate(now) {
-    if (playing && !flight && now>=resumeAt) {
-      const target=stops[route(scrollY/span).next];
-      if (target===undefined) { cancel(); }
-      else { go(target,true); }
+  /** Render fractional coordinates. Keep native scrolling in sync for immediate takeover,
+   * without rounding the camera back to physical pixels. @param {number} now @param {number} dt */
+  function navigate(now,dt) {
+    if (playing && now>=resumeAt) {
+      if (motion.matches) {
+        const target=stops[route(scrollY/span).next];
+        if (target===undefined) { cancel(); }
+        else { scrollTo(0,target*span); resumeAt=now+2400; }
+        return null;
+      }
+      if (playhead<0) {
+        playhead=tourTime(scrollY/span);
+        if (scrollY/span<.025 && !fresh) { ignition=.34; }
+      } else { playhead+=dt; }
+      const next=tourPosition(playhead);
+      scrollTo(0,next*span);
+      if (next>=journeyEnd) { autoplay(false); }
+      return next;
     }
     if (flight) {
       const t=clamp((now-flight.start)/flight.duration);
-      scrollTo(0,(flight.from+(flight.to-flight.from)*ease(0,1,t))*span);
-      if (t>=1) {
-        resumeAt=now+tourRest(flight.to);
-        flight=null;
-      }
+      const next=flight.from+(flight.to-flight.from)*ease(0,1,t);
+      scrollTo(0,next*span);
+      if (t>=1) { flight=null; }
+      return next;
     }
+    return null;
   }
   /** @param {number} now */
   function paint(now) {
     frame=0;
     const dt=Math.min(.06,Math.max(0,now-last)*.001);
     last=now;
-    navigate(now);
-    const prev=p, reduced=motion.matches, targetP=distanceAlong(scrollY/span);
+    const camera=navigate(now,dt);
+    const prev=p, reduced=motion.matches, targetP=camera??distanceAlong(scrollY/span);
     // Smooth coarse wheel detents without cancelling native input or delaying a jump.
-    const delta=targetP-travel, direct=reduced || flight || drag || prev<0 || Math.abs(delta)>.046;
+    const delta=targetP-travel, direct=reduced || camera!==null || drag || prev<0 || Math.abs(delta)>.046;
     travel=direct || Math.abs(delta)<.15/span ? targetP : targetP-delta*Math.exp(-dt*21);
     p=travel;
     const state=route(p), step=reduced?1:1-Math.exp(-dt*11);
