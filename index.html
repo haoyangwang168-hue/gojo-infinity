@@ -561,10 +561,16 @@ const stops = [0, .148, .24, .332, .431, .518, .611, .697, .823, 1, 1.09, ...fra
 const beats = ['高专的夏天','五条老师','六眼','术式顺转','术式反转','术式合成','虚式「茈」','领域展开','无量空处',
   '继续深入','同窗','倒悬','夏末','零点二秒','星海尽头','重回领域'];
 
+/** Cumulative extra flight time, in ms. Resuming mid-flight only spends the remainder.
+ * @param {number} p */
+function crossingDelay(p) {
+  return 500*(ease(.823,1,p)+ease(1,framesAt[0],p));
+}
+
 /** Pace the four opening camera moves independently of the readable manual stops.
  * @param {number} from @param {number} to */
 function tourFlight(from,to) {
-  if (to>stops[4]) { return 1120+Math.abs(to-from)*10500; }
+  if (to>stops[4]) { return 1120+Math.abs(to-from)*10500+Math.abs(crossingDelay(to)-crossingDelay(from)); }
   if (to===stops[1]) { return 1460; }
   return to===stops[4]?1040:850;
 }
@@ -597,8 +603,11 @@ function route(progress) {
   const frame = index<0 ? framesAt.length-1 : index;
   const offset = distance-framesAt[frame];
   const picture = envelope(offset,-.053,-.024,.024,.053);
+  // Two short volumes share a lens but never cover a resting title or gallery image.
+  const tunnel=envelope(distance,.835,.876,.935,.975)+envelope(distance,1.049,1.087,1.126,1.147);
+  const flightZ=46*ease(.835,.975,distance)+34*ease(1.049,1.147,distance);
   return {
-    s, y:-8+184*s, profile, archive,
+    s, y:-8+184*s, profile, archive, tunnel, flightZ,
     passage:clamp((s-middle)/.045+.5)-.5,
     iris:ease(.338,.381,s),
     hero:1-ease(.009,.069,s), opening:1-ease(.024,.090,s),
@@ -854,6 +863,85 @@ in vec3 tint;
 in vec2 shape;
 out vec4 outColor;
 void main(){outColor=vec4(tint*(1.-abs(shape.x))*(1.-.86*shape.y),1.);}
+`;
+
+// Project the head and tail of each particle at different depths. The two
+// crossings share this volume, with dark flakes confined to the white front.
+const travelVertex = `
+uniform vec3 tunnel; // visibility, camera displacement, framebuffer height
+out vec2 local;
+out vec4 pigment;
+void main(){
+  uint id=uint(gl_InstanceID)*11u+41u;
+  float a=h(id),b=h(id+1u),c=h(id+2u),k=h(id+3u);
+  float hot=pow(h(id+4u),6.);
+  float mono=step(.01,motion.w);
+  float worldZ=72.*a;
+  float z=mod(worldZ-tunnel.y-time*(.76+.58*k),72.)+1.;
+  float unit=min(1.,aspect);
+  float azimuth=6.2831853*c;
+  float radius=.43+15.2*pow(b,.78);
+  if(k>.52){
+    // Separate warped filaments supply landmarks that slide past the lens.
+    float band=floor(c*5.);
+    azimuth=band*1.256637+.11*worldZ+.67*(h(id+5u)-.5)+.04*time;
+    radius=3.7+5.3*b+1.27*sin(worldZ*.27+band);
+  }
+  vec2 ray=vec2(cos(azimuth),sin(azimuth));
+  vec2 world=ray*radius*vec2(.26+.74*unit,.84);
+  vec2 camera=vec2(eye.x,(eye.z-3.33)*1.8);
+  vec2 lensPoint=(world-camera*(1.4+unit))/z;
+  float d=length(lensPoint);
+  vec2 outward=lensPoint/max(.00001,d);
+  vec2 normal=vec2(-outward.y,outward.x);
+  float near=1.-smoothstep(4.,30.,z);
+  float fog=smoothstep(1.,5.,z)*(1.-smoothstep(55.,73.,z));
+  float gain=clamp(motion.x+near*.47,0.,1.);
+  float light=.37+.55*hot+.19*near+.13*sin(time*(1.6+2.*b)+worldZ);
+  float opacity=tunnel.x*fog*light*(.25+.75*smoothstep(.005,.088*unit,d));
+  // Leave the middle quiet as the Void title comes into focus.
+  float settle=smoothstep(.925,.958,s)*(1.-mono);
+  opacity*=mix(.77,.86,mono)*(1.-settle*(1.-smoothstep(.21,.53,d)));
+  float scale=(.011+.032*hot)*(.78+.57*k)/z;
+  float width=max(.87/tunnel.z,min(.009,scale))*(1.+mono*.53);
+  float lag=(.34+1.65*gain)*(.68+.8*hot)*mix(1.,.59,mono);
+  float lengthInView=clamp(d*lag/(z+lag),width*1.7,.18);
+  int v=gl_VertexID;
+  float side=(v==0||v==1||v==3)?-1.:1.;
+  float along=(v==1||v==2||v==4)?1.:0.;
+  vec2 p=lensPoint+normal*side*width+outward*(width-along*(lengthInView+width));
+  p.y+=axis*.5*(1.-mono);
+  gl_Position=vec4(2.*p/vec2(aspect,1.),0.,1.);
+  local=vec2(side,along);
+  vec3 hue=mix(vec3(.35,.53,1.),vec3(.93,.97,1.),.31+.69*hot);
+  vec3 flake=mix(vec3(.965,.974,1.),vec3(.004,.005,.009),step(.62,h(id+6u)));
+  pigment=vec4(mix(hue,flake,mono),opacity);
+}
+`;
+const travelFragment = `
+in vec2 local;
+in vec4 pigment;
+out vec4 outColor;
+void main(){
+  float d=abs(local.x);
+  float head=1.-smoothstep(.1,1.,length(vec2(local.x,(local.y-.24)*4.)));
+  float trail=(1.-d)*smoothstep(.0,.18,local.y)*(1.-local.y);
+  outColor=vec4(pigment.rgb,pigment.a*min(1.,head+trail*.82));
+}
+`;
+
+// An oblique band of dust lies between the travelling stars and the distant sky.
+const domainDust = `
+uniform vec3 tunnel;
+vec3 veilAt(vec2 p,float z,float angle){
+  vec2 pos=rot(angle)*(p*max(z,1.)+vec2(eye.x,eye.z-3.33)*1.7);
+  vec2 sampleAt=pos*vec2(.085,.14)+vec2(angle,.37);
+  float cloudiness=cloud(sampleAt)-.5;
+  float filament=cloud(sampleAt*2.7+cloudiness*.17);
+  float y=pos.y-2.4-.58*sin(pos.x*.66)+cloudiness*2.1;
+  float dust=exp(-abs(y)*.96)*pow(max(.0,filament+cloudiness+.15),2.);
+  return vec3(.19,.35,.74)*dust*smoothstep(1.6,8.,z)*exp(-abs(pos.x)*.072);
+}
 `;
 const fractureNoise=`
 float jag(float value,float spacing,float salt) {
@@ -1490,13 +1578,41 @@ vec3 front(vec2 p,vec3 behind,float grain){
   float shadow=cell(fissure+vec2(.0,pulse))+.19*cell(fissure*2.17);
   float split=smoothstep(.31,.39,shadow+.066*min(1.,r)+.44*(grain-.46)+.13*fiber);
   vec3 burst=mix(dark,light,max(rim*(1.-.98*max(gaps,split)),sprayLight));
-  // A receding front breaks into the star field as the camera passes the particles.
-  float retreat=smoothstep(.104,.164,advance);
-  float fracture=.26*cell(q*3.9+1.6*pulse)+.22*tendril+.13*tear;
-  float hole=retreat*2.32-.22;
-  float through=(1.-smoothstep(hole-.06,hole+.045,r+fracture))*smoothstep(.105,.118,advance);
+  // The first edge slips past the camera while a deeper layer is still visible
+  // through it. Its ragged opening grows more slowly than the foreground.
+  if(advance>.096){
+    float clear=smoothstep(.131,.147,advance);
+    float fracture=.26*cell(q*3.9+1.6*pulse)+.22*tendril+.13*tear;
+    float mouth=smoothstep(.101,.161,advance)*1.94-.205+.17*smoothstep(.086,.115,advance);
+    float hole=mix(mouth,smoothstep(.104,.164,advance)*2.32-.22,clear);
+    float through=(1.-smoothstep(hole-.06,hole+.045,r+fracture))*smoothstep(.096,.112,advance);
+    vec3 interior=behind;
+    if(through>.001 && clear<1.){
+      float dive=smoothstep(.106,.146,advance);
+      vec2 secondary=screen+gaze()*.065;
+      float distanceToWall=(.135+.89*dive)/(1.-.72*dive);
+      float depth=length(secondary)/distanceToWall;
+      vec2 ray=secondary/max(.001,length(secondary));
+      vec2 samples=ray*5.3+vec2(.83,-.32)*pulse;
+      float scallop=cell(samples)+.57*cell(3.5*samples+.32*secondary);
+      vec2 fractureAt=secondary/max(.45,distanceToWall);
+      float pieces=cell(fractureAt*8.3+.37*pulse);
+      float shards=cell(samples*6.1+2.3*fractureAt+.41*scallop+pieces*.7);
+      float bevel=depth-.95+scallop*.72+.49*shards+.43*pieces;
+      float wall=smoothstep(-.145,.075,bevel+.21*fiber);
+      float striation=smoothstep(-.12,.24,shards+.33*scallop+.3*tear+.78*pieces+.93*(grain-.48));
+      float strands=exp(-abs(bevel)*2.7)*striation;
+      float reveal=smoothstep(.118,.142,advance);
+      vec3 horizon=mix(vec3(.004,.006,.014),behind,reveal);
+      vec3 ash=vec3(.92,.95,1.)*(.092+.62*striation+.24*grain);
+      vec3 recess=mix(horizon,ash,wall);
+      recess+=vec3(.85,.91,1.)*(.52*strands+.038*exp(-depth*4.))*(1.-reveal);
+      interior=mix(recess,behind,clear);
+    }
+    burst=mix(burst,interior,through);
+  }
   float fade=smoothstep(.014,.047,advance)*(1.-smoothstep(.14,.163,advance));
-  return mix(behind,burst,fade*(1.-through));
+  return mix(behind,burst,fade);
 }
 void main(){
   vec2 p=(uv-.5)*vec2(aspect,1.);
@@ -1731,7 +1847,7 @@ mat2 rot(float a){return mat2(cos(a),sin(a),-sin(a),cos(a));}
     ['stone','ring','sky','scene','coverArt'].forEach((key,i)=>g.uniform1i(at(key),i));
     return {prog,phase:at('phase'),cam:at('cam'),action:at('action'),hit:at('hit'),seed:at('seed'),
       force:at('force'),motion:at('motion'),journey:at('journey'),plate:at('plate'),
-      ignition:at('ignition'),projection:at('projection'),entry:at('entry')};
+      ignition:at('ignition'),projection:at('projection'),entry:at('entry'),tunnel:at('tunnel')};
   }
   const screenVertex = `
 out vec2 uv;
@@ -1853,6 +1969,7 @@ vec3 halo(vec2 v){
 }
 ${energyField}
 ${passageGrade}
+${domainDust}
 void main(){
   vec2 q=(uv-.5)*vec2(aspect,1);
   float dist=length((uv-hit.xy)*vec2(aspect,1)), age=hit.z;
@@ -1938,6 +2055,10 @@ void main(){
     vec3 far=mix(texture(sky,deep-bias).rgb,texture(sky,deep+bias).rgb,smoothstep(-.16,.16,skyPos.x))*1.25;
     float inside=(1.-smoothstep(.214,.224,d))*smoothstep(.762,.867,s);
     vec3 voidColor=far+vec3(.006,.01,.025)+vec3(.29,.32,.61)*crossing*r*.52;
+    if(tunnel.x>0. && s<1.){
+      vec3 clouds=veilAt(q,28.-tunnel.y,-.68)+veilAt(q,42.-tunnel.y,2.17);
+      voidColor+=clouds*tunnel.x;
+    }
     ink=mix(ink,voidColor,inside);
     ink+=halo(rot(.11*time+s*2.)*disc)*smoothstep(.728,.817,s)*1.67;
     ink+=halo(rot(-.16*time)*disc*1.54)*crossing*.56;
@@ -1952,7 +2073,8 @@ void main(){
     ...startPasses,worldTask,specksTask,finalTask,
     program(filamentVertex,filamentFragment),program(starVertex,starFragment),
     program(arcVertex,arcFragment),program(screenVertex,inkFragment),
-    program(dropVertex,dropFragment),program(ribbonVertex,ribbonFragment)
+    program(dropVertex,dropFragment),program(ribbonVertex,ribbonFragment),
+    program(dustHash+travelVertex,travelFragment)
   ]);
   /** @param {string} encoded Base64 gzip block containing interleaved vertices. */
   function embedded(encoded) {
@@ -2055,7 +2177,7 @@ void main(){
     hasPlate=false;
     console.warn('开场原图暂未就绪，使用静态封面',error);
   })]);
-  const [[portal,arcs,fragments,currentLines,stream,world,specks,final,filaments,streaks,sparks,transition,drops,ribbon]]=
+  const [[portal,arcs,fragments,currentLines,stream,world,specks,final,filaments,streaks,sparks,transition,drops,ribbon,travel]]=
     await Promise.all([programs,textures,packed.meshUrl?undefined:model]);
   if (!current()) {throw Error('Obsolete graphics context');}
   const buffer=g.createFramebuffer(), color=bind(3), depth=g.createRenderbuffer();
@@ -2077,8 +2199,8 @@ void main(){
     g.texImage2D(g.TEXTURE_2D,0,g.RGBA,canvas.width,canvas.height,0,g.RGBA,g.UNSIGNED_BYTE,null);
     g.renderbufferStorage(g.RENDERBUFFER,g.DEPTH_COMPONENT24,canvas.width,canvas.height);
   }
-  const layers=[world,stream,final,specks,filaments,sparks,streaks,transition,drops,ribbon];
-  const beyond=[transition,drops,ribbon,streaks];
+  const layers=[world,stream,final,specks,filaments,sparks,streaks,transition,drops,ribbon,travel];
+  const beyond=[transition,drops,ribbon,streaks,travel];
   const beginning=[portal,arcs,fragments,currentLines];
   /** @param {ReturnType<typeof route>} state @param {ReturnType<typeof field>} shape
    * @param {number} clock @param {number} mx @param {number} my @param {number} amount
@@ -2095,6 +2217,7 @@ void main(){
     // No hall draw, reflection buffer or post-processing behind the opaque cover.
     const passes=entering && s<=.016?[]:state.depth>=.048?beyond:layers;
     for (const pass of passes) {
+      if (pass===travel && !state.tunnel) { continue; }
       if (pass===stream && (!entering || s<.026 || s>=.392)) { continue; }
       if (state.depth===0 && (pass===transition || pass===drops || pass===ribbon)) { continue; }
       if (pass===ribbon && (state.depth<.121 || (state.picture===1 && state.depth<.6))) { continue; }
@@ -2107,6 +2230,7 @@ void main(){
       g.uniform3f(pass.action,amount,shape.gap,power);
       g.uniform4f(pass.force,state.azure,state.vermilion,shape.radius,shape.height);
       g.uniform4f(pass.motion,speed,burst,launch,state.depth);
+      if (pass.tunnel) { g.uniform3f(pass.tunnel,state.tunnel,state.flightZ,canvas.height); }
       if (pass.journey) { g.uniform4f(pass.journey,state.surge,state.picture,state.epilogue,canvas.height); }
       g.uniform4fv(pass.hit,wave);
       if (pass===world) {
@@ -2159,7 +2283,10 @@ void main(){
         g.disable(g.BLEND);
       } else {
         g.enable(g.BLEND);
-        if (pass===specks) {
+        if (pass===travel) {
+          g.blendFunc(g.SRC_ALPHA,state.depth>0?g.ONE_MINUS_SRC_ALPHA:g.ONE);
+          g.drawArraysInstanced(g.TRIANGLES,0,6,aspect<.7?2250:3600);
+        } else if (pass===specks) {
           g.blendFunc(g.SRC_ALPHA,g.ONE);
           g.drawArrays(g.POINTS,0,1900);
         } else {
