@@ -2267,7 +2267,11 @@ function soundtrack(notify,warn) {
   resize();
   // A shared link can land at the domain or inside the monochrome transition.
   function deepLink() {
-    if (location.hash==='#ink' || location.hash==='#void') {
+    const target=location.hash==='#ink' || location.hash==='#void';
+    // Browser history can restore the previous scroll offset after a deep link is positioned.
+    // Keep ordinary homepage reloads native. Explicit links always open their named scene.
+    if ('scrollRestoration' in history) {history.scrollRestoration=target?'manual':'auto';}
+    if (target) {
       if (!graphics && !packed.meshUrl) { backplate(); }
       cancel();
       scrollTo(0,span*(location.hash==='#ink'?stops[10]:1));
